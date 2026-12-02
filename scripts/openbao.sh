@@ -49,6 +49,12 @@
 #   ESO_NAMESPACE          namespace the external-secrets chart was installed into,
 #                           for the ServiceAccount `configure` binds its role to (default: external-secrets)
 #   ESO_SERVICE_ACCOUNT    name of that ServiceAccount (default: external-secrets)
+#   SECRETS_BOOTSTRAP_NAMESPACE
+#                           namespace the secrets-bootstrap chart renders its Job/
+#                           ServiceAccount into, for `configure`'s write-only role
+#                           (default: secrets-bootstrap)
+#   SECRETS_BOOTSTRAP_SERVICE_ACCOUNT
+#                           name of that ServiceAccount (default: secrets-bootstrap)
 #   AUTO_CONFIRM=1         skip confirmation prompts
 
 set -euo pipefail
@@ -58,6 +64,8 @@ OPENBAO_NAMESPACE="${OPENBAO_NAMESPACE:-openbao}"
 OPENBAO_POD="${OPENBAO_POD:-openbao-0}"
 ESO_NAMESPACE="${ESO_NAMESPACE:-external-secrets}"
 ESO_SERVICE_ACCOUNT="${ESO_SERVICE_ACCOUNT:-external-secrets}"
+SECRETS_BOOTSTRAP_NAMESPACE="${SECRETS_BOOTSTRAP_NAMESPACE:-secrets-bootstrap}"
+SECRETS_BOOTSTRAP_SERVICE_ACCOUNT="${SECRETS_BOOTSTRAP_SERVICE_ACCOUNT:-secrets-bootstrap}"
 AUTO_CONFIRM="${AUTO_CONFIRM:-0}"
 
 log() { echo -e "\n[$(date +%H:%M:%S)] $*"; }
@@ -226,7 +234,24 @@ cmd_configure() {
     policies="external-secrets" \
     ttl="1h"
 
-  log "Done. ESO authenticates to OpenBao with no static credential of its own."
+  # Mirrors the external-secrets role above, write instead of read - for
+  # the secrets-bootstrap chart's own PreSync Job, which generates random
+  # values for whatever KV keys don't exist yet (deployment-center/charts/
+  # infrastructure/secrets-bootstrap). That Job authenticates the exact
+  # same way ESO does - a ServiceAccount token exchanged for a scoped
+  # Vault token - never via this script, never via kubectl exec.
+  log "Writing the secrets-bootstrap policy (read/write, secret/*)"
+  printf 'path "secret/data/*" {\n  capabilities = ["read", "create", "update"]\n}\n' \
+    | bao_exec_stdin policy write secrets-bootstrap -
+
+  log "Binding it to $SECRETS_BOOTSTRAP_SERVICE_ACCOUNT in $SECRETS_BOOTSTRAP_NAMESPACE"
+  bao_exec write auth/kubernetes/role/secrets-bootstrap \
+    bound_service_account_names="$SECRETS_BOOTSTRAP_SERVICE_ACCOUNT" \
+    bound_service_account_namespaces="$SECRETS_BOOTSTRAP_NAMESPACE" \
+    policies="secrets-bootstrap" \
+    ttl="10m"
+
+  log "Done. ESO and secrets-bootstrap both authenticate to OpenBao with no static credential of their own."
 }
 
 cmd_demo_seed() {
