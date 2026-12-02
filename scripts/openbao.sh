@@ -79,9 +79,11 @@ Usage:
   openbao.sh init <cluster-dir>
       Initialize OpenBao (1 Shamir key share / 1 threshold - a single
       homelab operator doesn't need more). No-ops if already initialized.
-      Prints the unseal key and root token - store them somewhere outside
-      the cluster yourself (your password manager of choice); this script
-      doesn't do that for you.
+      Also creates the openbao-unseal-key Secret the auto-unseal sidecar
+      (terraform/modules/helm/openbao) reads from, from this same freshly
+      generated key. Prints the unseal key and root token too - store
+      those somewhere outside the cluster yourself (your password manager
+      of choice); this script doesn't do that part for you.
 
   openbao.sh unseal <cluster-dir>
       Unseal OpenBao using OPENBAO_UNSEAL_KEY. No-ops if already unsealed.
@@ -172,6 +174,24 @@ cmd_init() {
   result=$(kubectl exec -n "$OPENBAO_NAMESPACE" "$OPENBAO_POD" -- \
     bao operator init -key-shares=1 -key-threshold=1 -format=json) \
     || die "init failed"
+
+  # Also wires up the auto-unseal sidecar (terraform/modules/helm/openbao's
+  # own values) right here, from the same freshly-generated key, rather
+  # than making that a separate manual step someone has to remember for
+  # every new environment - this is the only moment the key exists in a
+  # local variable at all, so creating the Secret now is strictly LESS
+  # handling of the raw value than copy-pasting it into a kubectl command
+  # afterward. Harmless if that sidecar isn't deployed on this environment
+  # (an unused Secret), and intentionally NOT re-created on a later re-run
+  # of this command - is_initialized already makes the whole function a
+  # no-op once a real key has been generated, so there's no risk of this
+  # silently overwriting a key still in use.
+  local unseal_key
+  unseal_key=$(echo "$result" | jq -r '.unseal_keys_b64[0]')
+  kubectl create secret generic openbao-unseal-key -n "$OPENBAO_NAMESPACE" \
+    --from-literal=key="$unseal_key" --dry-run=client -o yaml | kubectl apply -f - >/dev/null \
+    || die "failed to create the openbao-unseal-key Secret"
+  log "Created the openbao-unseal-key Secret for the auto-unseal sidecar"
 
   echo
   echo "Unseal key and root token below - store them somewhere outside the cluster"
