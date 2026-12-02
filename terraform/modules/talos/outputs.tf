@@ -10,6 +10,17 @@ output "kubeconfig" {
   sensitive   = true
 }
 
+# Consuming environments should depend_on this (not just this module as a
+# whole) for anything that talks to the Kubernetes API directly - a
+# helm_release or kubernetes_* resource, for example. module.talos_cluster
+# alone only guarantees Talos itself is healthy, not that kube-apiserver is
+# accepting connections yet - see null_resource.wait_for_kubernetes_api's
+# own comment in main.tf for why that gap is real and how this closes it.
+output "kubernetes_api_ready" {
+  description = "Depend on this, not just the module, for anything that needs kube-apiserver actually reachable"
+  value       = null_resource.wait_for_kubernetes_api.id
+}
+
 output "machine_configs" {
   description = "Generated machine configuration for each node"
   value = {

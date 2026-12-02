@@ -65,3 +65,40 @@ resource "talos_cluster_kubeconfig" "this" {
     read = "1m"
   }
 }
+
+# data.talos_cluster_health above runs with skip_kubernetes_checks = true on
+# purpose - this cluster disables kube-proxy in favor of Cilium
+# (var.cluster.disable_kube_proxy), so nodes never report Ready, and a full
+# Kubernetes-level health check would hang until Cilium is applied, several
+# modules later in the consuming environment's dependency graph. But that
+# leaves a real gap: Talos itself can be healthy (etcd quorum, kubelet up)
+# moments before kube-apiserver is actually accepting connections on 6443 -
+# confirmed live, a fresh apply hit "connection refused" on the VIP from the
+# very next module (proxmox_csi_plugin's helm_release) because nothing had
+# ever actually checked API-server reachability specifically. This closes
+# that one gap without waiting on anything CNI-dependent: a plain TCP/TLS
+# connect loop against the same endpoint already baked into every machine
+# config (local.cluster_endpoint), nothing more.
+resource "null_resource" "wait_for_kubernetes_api" {
+  depends_on = [talos_cluster_kubeconfig.this]
+
+  triggers = {
+    cluster_endpoint = local.cluster_endpoint
+  }
+
+  provisioner "local-exec" {
+    command = <<-EOT
+      set -eu
+      for i in $(seq 1 60); do
+        if curl -sk --max-time 5 "https://${local.cluster_endpoint}:6443/version" >/dev/null 2>&1; then
+          echo "Kubernetes API reachable at ${local.cluster_endpoint}:6443"
+          exit 0
+        fi
+        echo "Waiting for Kubernetes API at ${local.cluster_endpoint}:6443 to become reachable ($i/60)..."
+        sleep 5
+      done
+      echo "Kubernetes API at ${local.cluster_endpoint}:6443 did not become reachable in time" >&2
+      exit 1
+    EOT
+  }
+}
