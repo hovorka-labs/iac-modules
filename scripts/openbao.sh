@@ -260,8 +260,12 @@ cmd_configure() {
   # infrastructure/secrets-bootstrap). That CronJob authenticates the exact
   # same way ESO does - a ServiceAccount token exchanged for a scoped
   # Vault token - never via this script, never via kubectl exec.
+  # "patch" is its own capability, distinct from "update" - without it Vault
+  # still honors `bao kv patch` but falls back to an inefficient read-then-
+  # write emulation and says so in a warning. Confirmed live against this
+  # exact policy before this was added.
   log "Writing the secrets-bootstrap policy (read/write, secret/*)"
-  printf 'path "secret/data/*" {\n  capabilities = ["read", "create", "update"]\n}\n' \
+  printf 'path "secret/data/*" {\n  capabilities = ["read", "create", "update", "patch"]\n}\n' \
     | bao_exec_stdin policy write secrets-bootstrap -
 
   log "Binding it to $SECRETS_BOOTSTRAP_SERVICE_ACCOUNT in $SECRETS_BOOTSTRAP_NAMESPACE"
