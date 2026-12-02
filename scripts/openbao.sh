@@ -50,7 +50,7 @@
 #                           for the ServiceAccount `configure` binds its role to (default: external-secrets)
 #   ESO_SERVICE_ACCOUNT    name of that ServiceAccount (default: external-secrets)
 #   SECRETS_BOOTSTRAP_NAMESPACE
-#                           namespace the secrets-bootstrap chart renders its Job/
+#                           namespace the secrets-bootstrap chart renders its CronJob/
 #                           ServiceAccount into, for `configure`'s write-only role
 #                           (default: secrets-bootstrap)
 #   SECRETS_BOOTSTRAP_SERVICE_ACCOUNT
@@ -235,9 +235,9 @@ cmd_configure() {
     ttl="1h"
 
   # Mirrors the external-secrets role above, write instead of read - for
-  # the secrets-bootstrap chart's own PreSync Job, which generates random
+  # the secrets-bootstrap chart's own CronJob, which generates random
   # values for whatever KV keys don't exist yet (deployment-center/charts/
-  # infrastructure/secrets-bootstrap). That Job authenticates the exact
+  # infrastructure/secrets-bootstrap). That CronJob authenticates the exact
   # same way ESO does - a ServiceAccount token exchanged for a scoped
   # Vault token - never via this script, never via kubectl exec.
   log "Writing the secrets-bootstrap policy (read/write, secret/*)"
