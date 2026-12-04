@@ -80,16 +80,20 @@ Usage:
       Initialize OpenBao (1 Shamir key share / 1 threshold - a single
       homelab operator doesn't need more). No-ops if already initialized.
       Also creates the openbao-unseal-key Secret the auto-unseal sidecar
-      (terraform/modules/helm/openbao) reads from, from this same freshly
-      generated key. Prints the unseal key and root token too - store
-      those somewhere outside the cluster yourself (your password manager
-      of choice); this script doesn't do that part for you.
+      (terraform/modules/helm/openbao) reads from, and unseals OpenBao
+      itself right away, both from this same freshly generated key.
+      Writes the unseal key and root token to <cluster-dir>/.openbao-init-output
+      (mode 600) rather than only printing them - copy them into wherever
+      you keep secrets yourself (this script doesn't do that part for
+      you), then delete that file.
 
   openbao.sh unseal <cluster-dir>
       Unseal OpenBao using OPENBAO_UNSEAL_KEY. No-ops if already unsealed.
       Needed again after every OpenBao pod restart - seal state is
       memory-only, this is inherent to how Vault/OpenBao work, not
-      something this script removes.
+      something this script removes. (`init` already does this once for
+      you right after a fresh initialization - this is for every restart
+      after that.)
 
   openbao.sh configure <cluster-dir>
       Enable OpenBao's Kubernetes auth method and write the policy/role
@@ -186,26 +190,37 @@ cmd_init() {
   # of this command - is_initialized already makes the whole function a
   # no-op once a real key has been generated, so there's no risk of this
   # silently overwriting a key still in use.
-  local unseal_key
+  local unseal_key root_token
   unseal_key=$(echo "$result" | jq -r '.unseal_keys_b64[0]')
+  root_token=$(echo "$result" | jq -r '.root_token')
   kubectl create secret generic openbao-unseal-key -n "$OPENBAO_NAMESPACE" \
     --from-literal=key="$unseal_key" --dry-run=client -o yaml | kubectl apply -f - >/dev/null \
     || die "failed to create the openbao-unseal-key Secret"
   log "Created the openbao-unseal-key Secret for the auto-unseal sidecar"
 
+  # Already have the key in hand - no reason to make unseal a separate
+  # manual step right after init.
+  unseal_with "$unseal_key"
+
+  # Deliberately still agnostic about where these end up long-term (same
+  # reasoning as the file header) - this is just a safer way to get them
+  # out of this script than reading them off terminal scrollback. Two real
+  # incidents this week traced back to a mistyped/mixed-up value from
+  # exactly that: eyeballing a terminal and retyping into a password
+  # manager prompt. A file you copy from is strictly less error-prone to
+  # transcribe than scrollback, whatever you store them in next.
+  local out_file="$CLUSTER_DIR/.openbao-init-output"
+  echo "$result" | jq '{unseal_keys_b64, root_token}' > "$out_file"
+  chmod 600 "$out_file"
+
   echo
-  echo "Unseal key and root token below - store them somewhere outside the cluster"
-  echo "(your password manager of choice) and then discard this output:"
-  echo
-  echo "$result" | jq '{unseal_keys_b64, root_token}'
+  echo "Unseal key and root token written to:"
+  echo "  $out_file"
+  echo "Copy them into wherever you keep secrets, then delete this file - it's"
+  echo "not needed again and nothing else reads it automatically."
 }
 
-cmd_unseal() {
-  require_bins kubectl jq "$TF_BIN"
-  [[ -n "${1:-}" ]] || die "cluster-dir required (usage: $0 unseal <cluster-dir>)"
-  [[ -n "${OPENBAO_UNSEAL_KEY:-}" ]] || die "OPENBAO_UNSEAL_KEY is required"
-  setup_kube_access "$1"
-
+unseal_with() {
   # No is-it-already-sealed pre-check: `bao operator unseal` is itself
   # idempotent (a no-op reporting current status if already unsealed), so
   # there's nothing to gain from a pre-check and real cost to getting it
@@ -215,9 +230,17 @@ cmd_unseal() {
   # sealed - no such thing as init-then-already-unsealed). Always just
   # attempt the unseal and trust its own result.
   log "Unsealing OpenBao"
-  kubectl exec -n "$OPENBAO_NAMESPACE" "$OPENBAO_POD" -- bao operator unseal "$OPENBAO_UNSEAL_KEY" \
+  kubectl exec -n "$OPENBAO_NAMESPACE" "$OPENBAO_POD" -- bao operator unseal "$1" \
     || die "unseal failed"
   log "Unsealed."
+}
+
+cmd_unseal() {
+  require_bins kubectl jq "$TF_BIN"
+  [[ -n "${1:-}" ]] || die "cluster-dir required (usage: $0 unseal <cluster-dir>)"
+  [[ -n "${OPENBAO_UNSEAL_KEY:-}" ]] || die "OPENBAO_UNSEAL_KEY is required"
+  setup_kube_access "$1"
+  unseal_with "$OPENBAO_UNSEAL_KEY"
 }
 
 cmd_configure() {
@@ -302,6 +325,19 @@ cmd_seed() {
 
   [[ -t 0 ]] && die "no stdin detected -- pipe the secret value in, e.g.: pass-cli run ... -- $0 seed $1 $kv_path $key"
 
+  # Read the whole value now rather than piping stdin straight into `bao`
+  # below - command substitution strips trailing newlines on its own, which
+  # is what every caller actually wants: `security find-generic-password -w`
+  # (and some other password-manager CLIs) always appends one on output,
+  # and piping that straight through silently corrupts the stored value with
+  # a trailing "\n" - bit a real seed this way once (broke ArgoCD's GitHub
+  # App id with a cryptic strconv.ParseInt error). Re-emitted via `printf`
+  # below rather than passed as a command-line argument, so the value still
+  # never shows up in `ps`/kubectl's own process args - same property the
+  # stdin-piping design already had, just minus the newline bug.
+  local value
+  value=$(cat)
+
   # A kv-path often holds more than one key (most real charts have several
   # secrets at the same path), and this gets called once per key - so an
   # existing path needs `kv patch` (merge), not `kv put` (replaces the
@@ -313,7 +349,7 @@ cmd_seed() {
   bao_exec kv get "$kv_path" >/dev/null 2>&1 && verb="patch"
 
   log "Seeding $kv_path ($key) from stdin ($verb)"
-  bao_exec_stdin kv "$verb" "$kv_path" "${key}=-"
+  printf '%s' "$value" | bao_exec_stdin kv "$verb" "$kv_path" "${key}=-"
   log "Done."
 }
 
