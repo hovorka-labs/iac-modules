@@ -204,11 +204,11 @@ cmd_init() {
 
   # Deliberately still agnostic about where these end up long-term (same
   # reasoning as the file header) - this is just a safer way to get them
-  # out of this script than reading them off terminal scrollback. Two real
-  # incidents this week traced back to a mistyped/mixed-up value from
-  # exactly that: eyeballing a terminal and retyping into a password
-  # manager prompt. A file you copy from is strictly less error-prone to
-  # transcribe than scrollback, whatever you store them in next.
+  # out of this script than reading them off terminal scrollback. Eyeballing
+  # a terminal and retyping a value into a password-manager prompt is an
+  # easy way to end up with a mistyped or mixed-up value; a file you copy
+  # from is strictly less error-prone to transcribe than scrollback,
+  # whatever you store them in next.
   local out_file="$CLUSTER_DIR/.openbao-init-output"
   echo "$result" | jq '{unseal_keys_b64, root_token}' > "$out_file"
   chmod 600 "$out_file"
@@ -285,8 +285,7 @@ cmd_configure() {
   # Vault token - never via this script, never via kubectl exec.
   # "patch" is its own capability, distinct from "update" - without it Vault
   # still honors `bao kv patch` but falls back to an inefficient read-then-
-  # write emulation and says so in a warning. Confirmed live against this
-  # exact policy before this was added.
+  # write emulation and says so in a warning.
   log "Writing the secrets-bootstrap policy (read/write, secret/*)"
   printf 'path "secret/data/*" {\n  capabilities = ["read", "create", "update", "patch"]\n}\n' \
     | bao_exec_stdin policy write secrets-bootstrap -
@@ -330,10 +329,11 @@ cmd_seed() {
   # is what every caller actually wants: `security find-generic-password -w`
   # (and some other password-manager CLIs) always appends one on output,
   # and piping that straight through silently corrupts the stored value with
-  # a trailing "\n" - bit a real seed this way once (broke ArgoCD's GitHub
-  # App id with a cryptic strconv.ParseInt error). Re-emitted via `printf`
-  # below rather than passed as a command-line argument, so the value still
-  # never shows up in `ps`/kubectl's own process args - same property the
+  # a trailing "\n" - a failure mode that can surface downstream as a
+  # cryptic parsing error (e.g. strconv.ParseInt on a numeric field) rather
+  # than an obviously newline-shaped one. Re-emitted via `printf` below
+  # rather than passed as a command-line argument, so the value still never
+  # shows up in `ps`/kubectl's own process args - same property the
   # stdin-piping design already had, just minus the newline bug.
   local value
   value=$(cat)
