@@ -224,11 +224,10 @@ unseal_with() {
   # No is-it-already-sealed pre-check: `bao operator unseal` is itself
   # idempotent (a no-op reporting current status if already unsealed), so
   # there's nothing to gain from a pre-check and real cost to getting it
-  # wrong - `bao status`'s JSON output has proven unreliable to parse
-  # straight after a fresh `init` (seen in practice: reported "not sealed"
-  # on a vault that had just been initialized, which always leaves a vault
-  # sealed - no such thing as init-then-already-unsealed). Always just
-  # attempt the unseal and trust its own result.
+  # wrong - `bao status`'s JSON output can misreport "not sealed" right
+  # after a fresh `init`, even though init always leaves a vault sealed
+  # (no such thing as init-then-already-unsealed). Always just attempt the
+  # unseal and trust its own result.
   log "Unsealing OpenBao"
   kubectl exec -n "$OPENBAO_NAMESPACE" "$OPENBAO_POD" -- bao operator unseal "$1" \
     || die "unseal failed"
